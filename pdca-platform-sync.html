@@ -146,7 +146,11 @@ function App() {
   const [pNoteVal,     setPNoteVal]     = useState("");
   const [gcalCid,   setGcalCid]   = useState(()=>{ try{return localStorage.getItem('pdca-gcal-cid')||'';}catch{return '';} });
   const [gcalToken, setGcalToken] = useState(null);
-  const [gcalEvts,  setGcalEvts]  = useState(()=>{ try{const s=localStorage.getItem('pdca-gcal-evts');return s?JSON.parse(s):{};}catch{return {};} });
+  const evtsRef = useRef((()=>{ try{const s=localStorage.getItem('pdca-gcal-evts');return s?JSON.parse(s):{};}catch{return {};} })());   // 任務ID → 日曆事件ID
+  const sigsRef = useRef((()=>{ try{const s=localStorage.getItem('pdca-gcal-sigs');return s?JSON.parse(s):{};}catch{return {};} })());   // 任務ID → 上次同步內容指紋
+  const syncingRef = useRef(false);
+  const rerunRef   = useRef(false);
+  const [gcalAuto, setGcalAuto] = useState(()=>{ try{return localStorage.getItem('pdca-gcal-auto')!=='0';}catch{return true;} });
   const [gcalMsg,   setGcalMsg]   = useState('');
   const [gcalBusy,  setGcalBusy]  = useState(false);
   const [cidInput,  setCidInput]  = useState('');
@@ -229,63 +233,94 @@ function App() {
     if(!tryInit()){const id=setInterval(()=>{if(tryInit())clearInterval(id);},600);return()=>clearInterval(id);}
   },[gcalCid]);
 
+  /* ── 登入期間自動同步：任務變動 3 秒後更新日曆（雲端資料尚未載入完成時不執行） ── */
+  useEffect(()=>{
+    if(!gcalToken||!gcalAuto) return;
+    if(configured&&!readyRef.current) return;
+    const id=setTimeout(()=>{ syncRef.current&&syncRef.current(undefined,{silent:true}); },3000);
+    return()=>clearTimeout(id);
+  },[tasks,gcalToken,gcalAuto]);
+
   function saveGcalCid(){
     const cid=cidInput.replace(/[^ -~]/g,'').trim();
     if(!cid){setGcalMsg('請輸入 Client ID');return;}
     try{localStorage.setItem('pdca-gcal-cid',cid);}catch{}
     setGcalCid(cid); setGcalMsg('✅ 已儲存。請點「登入 Google」授權。');
   }
-  async function syncToGcal(tokenArg){
+  const sigOf=t=>JSON.stringify([t.title,t.status,t.due,t.pri,t.cat,t.note,t.progressNote,t.progress]);
+  async function syncToGcal(tokenArg,opts){
+    const o=(opts&&typeof opts==='object')?opts:{};
     const tok=(typeof tokenArg==='string')?tokenArg:gcalToken;
     if(!tok){
+      if(o.silent) return;
       if(!gisRef.current){setGcalMsg('⚠️ 請先填入並儲存 Client ID');return;}
       pendingSyncRef.current=true;
       setGcalMsg('請在跳出的 Google 視窗完成登入，登入後會自動同步…');
       gisRef.current.requestAccessToken();
       return;
     }
+    if(syncingRef.current){ rerunRef.current=true; return; }
+    const BASE='https://www.googleapis.com/calendar/v3/calendars/primary/events';
+    const H={'Authorization':`Bearer ${tok}`,'Content-Type':'application/json'};
+    const evts={...evtsRef.current}, sigs={...sigsRef.current};
     const withDue=tasks.filter(t=>t.due);
-    if(!withDue.length){setGcalMsg('⚠️ 沒有設定截止日期的任務');return;}
-    setGcalBusy(true); setGcalMsg('同步中...');
-    const newEvts={...gcalEvts};
-    let ok=0,fail=0;
-    for(const t of withDue){
-      const ev={
-        summary:(t.status==='done'?'✓ ':'')+t.title,
-        description:[t.note,t.progressNote,`優先：${t.pri} | 分類：${t.cat} | 進度：${t.progress??0}%`].filter(Boolean).join('\n\n'),
-        start:{date:t.due},end:{date:t.due},
-        colorId:t.pri==='高'?'11':t.pri==='中'?'5':'2',
-      };
-      try{
-        let r,eid=newEvts[t.id];
-        if(eid){
-          r=await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eid}`,{
-            method:'PUT',headers:{'Authorization':`Bearer ${tok}`,'Content-Type':'application/json'},
-            body:JSON.stringify(ev)});
-          if(r.status===401) return expiredGcal(newEvts);
-          if(r.status===404||r.status===410) eid=null;
-        }
-        if(!eid){
-          r=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events',{
-            method:'POST',headers:{'Authorization':`Bearer ${tok}`,'Content-Type':'application/json'},
-            body:JSON.stringify(ev)});
-          if(r.status===401) return expiredGcal(newEvts);
-        }
-        if(r?.ok){const d=await r.json();newEvts[t.id]=d.id;ok++;}
-        else{fail++;}
-      }catch{fail++;}
+    const idsWithDue=new Set(withDue.map(t=>String(t.id)));
+    const toDelete=Object.keys(evts).filter(k=>!idsWithDue.has(k));
+    const toSync=withDue.filter(t=>o.force||!evts[t.id]||sigs[t.id]!==sigOf(t));
+    let doDelete=true;
+    if(toDelete.length>5){
+      if(o.silent){ doDelete=false; setGcalMsg(`⚠️ 偵測到 ${toDelete.length} 件任務已從平台移除，為安全起見未自動刪除日曆事件。請手動按「立即同步」確認。`); }
+      else if(!window.confirm(`有 ${toDelete.length} 件任務已不在平台上（或已移除截止日期），要同時刪除它們在 Google 日曆上的事件嗎？`)) doDelete=false;
     }
-    setGcalEvts(newEvts);
-    try{localStorage.setItem('pdca-gcal-evts',JSON.stringify(newEvts));}catch{}
-    setGcalBusy(false);
-    setGcalMsg(`✅ 完成！${ok} 件已同步${fail?`，${fail} 件失敗`:''}。`);
-  }
-
-  function expiredGcal(evts){
-    setGcalEvts(evts);
-    try{localStorage.setItem('pdca-gcal-evts',JSON.stringify(evts));}catch{}
-    setGcalToken(null); setGcalBusy(false);
-    setGcalMsg('⚠️ Google 登入已過期，請再按一次「一鍵同步」重新登入。');
+    if(!toSync.length&&!(doDelete&&toDelete.length)){
+      if(!o.silent) setGcalMsg(withDue.length?'✅ 日曆已是最新，沒有需要更新的任務':'⚠️ 沒有設定截止日期的任務');
+      return;
+    }
+    syncingRef.current=true; setGcalBusy(true);
+    if(!o.silent) setGcalMsg('同步中...');
+    let ok=0,fail=0,del=0,expired=false;
+    try{
+      if(doDelete){
+        for(const k of toDelete){
+          const r=await fetch(`${BASE}/${evts[k]}`,{method:'DELETE',headers:H});
+          if(r.status===401){expired=true;break;}
+          if(r.ok||r.status===404||r.status===410){delete evts[k];delete sigs[k];del++;} else fail++;
+        }
+      }
+      if(!expired){
+        for(const t of toSync){
+          const ev={
+            summary:(t.status==='done'?'✓ ':'')+t.title,
+            description:[t.note,t.progressNote,`優先：${t.pri} | 分類：${t.cat} | 進度：${t.progress??0}%`].filter(Boolean).join('\n\n'),
+            start:{date:t.due},end:{date:t.due},
+            colorId:t.pri==='高'?'11':t.pri==='中'?'5':'2',
+          };
+          let r,eid=evts[t.id];
+          if(eid){
+            r=await fetch(`${BASE}/${eid}`,{method:'PUT',headers:H,body:JSON.stringify(ev)});
+            if(r.status===401){expired=true;break;}
+            if(r.status===404||r.status===410) eid=null;
+          }
+          if(!eid){
+            r=await fetch(BASE,{method:'POST',headers:H,body:JSON.stringify(ev)});
+            if(r.status===401){expired=true;break;}
+          }
+          if(r&&r.ok){const d=await r.json();evts[t.id]=d.id;sigs[t.id]=sigOf(t);ok++;}
+          else fail++;
+        }
+      }
+    }catch{ fail++; }
+    evtsRef.current=evts; sigsRef.current=sigs;
+    try{localStorage.setItem('pdca-gcal-evts',JSON.stringify(evts));localStorage.setItem('pdca-gcal-sigs',JSON.stringify(sigs));}catch{}
+    syncingRef.current=false; setGcalBusy(false);
+    if(expired){
+      setGcalToken(null);
+      setGcalMsg('⚠️ Google 登入已過期，自動同步已暫停。請按「登入 Google 並同步」重新登入。');
+      return;
+    }
+    const hh=new Date().toTimeString().slice(0,5);
+    setGcalMsg(`✅ ${o.silent?'自動同步':'完成'}（${hh}）：更新 ${ok} 件${del?`、刪除 ${del} 件`:''}${fail?`，${fail} 件失敗`:''}`);
+    if(rerunRef.current){ rerunRef.current=false; setTimeout(()=>syncRef.current&&syncRef.current(undefined,{silent:true}),600); }
   }
 
   /* ── 一鍵連線網址 ── */
@@ -588,6 +623,11 @@ function App() {
               {gcalToken?"一鍵同步到 Google 日曆":"登入 Google 並同步"}
             </button>
             <p style={{margin:"7px 0 0",fontSize:12,color:"#9A9994",lineHeight:1.6}}>只會同步有設定截止日期的任務。已同步過的任務會更新，不會重複建立。</p>
+            <label style={{display:"flex",alignItems:"flex-start",gap:8,marginTop:10,fontSize:13,color:"#5A5A57",lineHeight:1.6,cursor:"pointer"}}>
+              <input type="checkbox" checked={gcalAuto} onChange={e=>{setGcalAuto(e.target.checked);try{localStorage.setItem('pdca-gcal-auto',e.target.checked?'1':'0');}catch{}}} style={{width:"auto",marginTop:4}}/>
+              <span>登入期間自動同步：任務新增、修改、刪除後約 3 秒自動更新日曆（Google 登入約 1 小時後過期，需重新登入）</span>
+            </label>
+            <button onClick={()=>syncToGcal(undefined,{force:true})} disabled={gcalBusy||!gcalToken} style={{marginTop:8,background:"none",border:"none",color:gcalToken?"#2563EB":"#C0BDB8",fontSize:12,cursor:gcalToken?"pointer":"default",padding:0,textDecoration:"underline"}}>強制全部重新同步</button>
           </div>}
           {gcalMsg&&<div style={{padding:"10px 14px",borderRadius:8,marginBottom:14,fontSize:13,lineHeight:1.6,
             background:gcalMsg.startsWith('✅')?"#F0FDF4":gcalMsg.startsWith('❌')?"#FEF2F2":"#FFFBEB",
