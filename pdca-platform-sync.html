@@ -104,6 +104,22 @@ const INIT = [
   { id:6, title:"學習 React",    cat:"學習", pri:"高", due:"",    status:"planned", note:"",           progress:0   },
 ];
 
+/* ── 一鍵連線：網址帶 #key=金鑰&bin=連線碼 時自動設定，並立刻把敏感資訊從網址列清除 ── */
+(function applyConnectHash(){
+  try{
+    const h=location.hash.replace(/^#/,'');
+    if(!h) return;
+    const p=new URLSearchParams(h);
+    const k=(p.get('key')||'').replace(/[^ -~]/g,'').trim();
+    const b=(p.get('bin')||'').replace(/[^ -~]/g,'').trim();
+    if(k&&b){
+      localStorage.setItem('pdca-apikey',k);
+      localStorage.setItem('pdca-binid',b);
+      history.replaceState(null,'',location.pathname+location.search);
+    }
+  }catch{}
+})();
+
 function App() {
   /* ── State ── */
   const [tasks,    setTasks]    = useState(()=>{ try{const s=localStorage.getItem('pdca-tasks');return s?JSON.parse(s):INIT;}catch{return INIT;} });
@@ -138,7 +154,15 @@ function App() {
   const saveRef   = useRef(null);
   const loadedRef = useRef(false);
   const gisRef    = useRef(null);
+  const readyRef  = useRef(false);        // 雲端資料讀取成功前，不允許上傳，避免舊資料覆蓋雲端
+  const pendingSyncRef = useRef(false);   // 登入完成後自動執行日曆同步
+  const syncRef   = useRef(null);
+  const [linkUrl, setLinkUrl] = useState('');
   const configured = !!(apiKey && binId);
+  syncRef.current = syncToGcal;
+
+  /* ── 請瀏覽器持久保存本機資料（降低被自動清除的機會） ── */
+  useEffect(()=>{ try{ navigator.storage&&navigator.storage.persist&&navigator.storage.persist(); }catch{} },[]);
 
   /* ── Live clock ── */
   useEffect(()=>{ const id=setInterval(()=>setNow(new Date()),1000); return()=>clearInterval(id); },[]);
@@ -148,7 +172,7 @@ function App() {
   useEffect(()=>{ try{localStorage.setItem('pdca-retro',retro);}catch{} },[retro]);
   useEffect(()=>{ try{localStorage.setItem('pdca-uid',String(uid));}catch{} },[uid]);
   useEffect(()=>{
-    if(!configured||loading) return;
+    if(!configured||loading||!readyRef.current) return;
     setSyncSt("pending");
     clearTimeout(saveRef.current);
     saveRef.current=setTimeout(()=>saveCloud(tasks,retro,uid),2500);
@@ -166,6 +190,7 @@ function App() {
         if(d.record.retro!==undefined) setRetro(d.record.retro);
         if(d.record.uid) setUid(d.record.uid);
       }
+      readyRef.current=true;
       setSyncSt("saved");
     }catch{ setSyncSt("error"); }
     finally{ setLoading(false); }
@@ -189,9 +214,14 @@ function App() {
         client_id:gcalCid,
         scope:'https://www.googleapis.com/auth/calendar.events',
         callback:r=>{
-          if(r.error){setGcalMsg('❌ 授權失敗：'+r.error);return;}
+          if(r.error){pendingSyncRef.current=false;setGcalMsg('❌ 授權失敗：'+r.error);return;}
           setGcalToken(r.access_token);
-          setGcalMsg('✅ 已連接！請點「同步任務」');
+          if(pendingSyncRef.current){
+            pendingSyncRef.current=false;
+            syncRef.current&&syncRef.current(r.access_token);
+          }else{
+            setGcalMsg('✅ 已連接！請點「一鍵同步」');
+          }
         }
       });
       return true;
@@ -205,8 +235,15 @@ function App() {
     try{localStorage.setItem('pdca-gcal-cid',cid);}catch{}
     setGcalCid(cid); setGcalMsg('✅ 已儲存。請點「登入 Google」授權。');
   }
-  async function syncToGcal(){
-    if(!gcalToken){gisRef.current?.requestAccessToken();return;}
+  async function syncToGcal(tokenArg){
+    const tok=(typeof tokenArg==='string')?tokenArg:gcalToken;
+    if(!tok){
+      if(!gisRef.current){setGcalMsg('⚠️ 請先填入並儲存 Client ID');return;}
+      pendingSyncRef.current=true;
+      setGcalMsg('請在跳出的 Google 視窗完成登入，登入後會自動同步…');
+      gisRef.current.requestAccessToken();
+      return;
+    }
     const withDue=tasks.filter(t=>t.due);
     if(!withDue.length){setGcalMsg('⚠️ 沒有設定截止日期的任務');return;}
     setGcalBusy(true); setGcalMsg('同步中...');
@@ -223,14 +260,16 @@ function App() {
         let r,eid=newEvts[t.id];
         if(eid){
           r=await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eid}`,{
-            method:'PUT',headers:{'Authorization':`Bearer ${gcalToken}`,'Content-Type':'application/json'},
+            method:'PUT',headers:{'Authorization':`Bearer ${tok}`,'Content-Type':'application/json'},
             body:JSON.stringify(ev)});
+          if(r.status===401) return expiredGcal(newEvts);
           if(r.status===404||r.status===410) eid=null;
         }
         if(!eid){
           r=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events',{
-            method:'POST',headers:{'Authorization':`Bearer ${gcalToken}`,'Content-Type':'application/json'},
+            method:'POST',headers:{'Authorization':`Bearer ${tok}`,'Content-Type':'application/json'},
             body:JSON.stringify(ev)});
+          if(r.status===401) return expiredGcal(newEvts);
         }
         if(r?.ok){const d=await r.json();newEvts[t.id]=d.id;ok++;}
         else{fail++;}
@@ -240,6 +279,20 @@ function App() {
     try{localStorage.setItem('pdca-gcal-evts',JSON.stringify(newEvts));}catch{}
     setGcalBusy(false);
     setGcalMsg(`✅ 完成！${ok} 件已同步${fail?`，${fail} 件失敗`:''}。`);
+  }
+
+  function expiredGcal(evts){
+    setGcalEvts(evts);
+    try{localStorage.setItem('pdca-gcal-evts',JSON.stringify(evts));}catch{}
+    setGcalToken(null); setGcalBusy(false);
+    setGcalMsg('⚠️ Google 登入已過期，請再按一次「一鍵同步」重新登入。');
+  }
+
+  /* ── 一鍵連線網址 ── */
+  function makeConnectLink(){
+    const url=location.origin+location.pathname+'#key='+encodeURIComponent(apiKey)+'&bin='+encodeURIComponent(binId);
+    setLinkUrl(url);
+    try{ navigator.clipboard.writeText(url); }catch{}
   }
 
   /* ── Settings handlers ── */
@@ -254,6 +307,7 @@ function App() {
       if(!r.ok){const e=await r.json();throw new Error(e.message||"建立失敗");}
       const d=await r.json();
       localStorage.setItem('pdca-apikey',k); localStorage.setItem('pdca-binid',d.metadata.id);
+      readyRef.current=true;
       setApiKey(k); setBinId(d.metadata.id); setSyncSt("saved");
       setCfgMsg(`✅ 建立成功！\n\n連線碼：\n${d.metadata.id}\n\n請截圖記下連線碼。`);
     }catch(e){setCfgErr(e.message);setCfgMsg("");}
@@ -268,6 +322,7 @@ function App() {
       if(!r.ok) throw new Error("連線失敗，請確認 API 金鑰和連線碼");
       const d=await r.json();
       localStorage.setItem('pdca-apikey',k); localStorage.setItem('pdca-binid',b);
+      readyRef.current=true;
       setApiKey(k); setBinId(b);
       if(d.record){
         if(d.record.tasks) setTasks(d.record.tasks);
@@ -527,13 +582,12 @@ function App() {
             <input value={cidInput||gcalCid} onChange={e=>setCidInput(e.target.value)} placeholder="xxxx.apps.googleusercontent.com" style={{fontFamily:"var(--mono)",fontSize:12}}/>
             <button onClick={saveGcalCid} style={{marginTop:8,width:"100%",background:"#2563EB",color:"#fff",border:"none",borderRadius:8,padding:"9px",fontSize:14,fontWeight:500,cursor:"pointer"}}>儲存 Client ID</button>
           </div>
-          {gcalCid&&<div style={{display:"flex",gap:7,marginBottom:14}}>
-            <button onClick={()=>{setGcalMsg('');gisRef.current?.requestAccessToken();}} style={{flex:1,background:"#fff",color:"#333",border:"1px solid rgba(0,0,0,0.14)",borderRadius:8,padding:"9px",fontSize:14,fontWeight:500,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
-              <GoogleG size={16} active/> 登入 Google
+          {gcalCid&&<div style={{marginBottom:14}}>
+            <button onClick={()=>syncToGcal()} disabled={gcalBusy} style={{width:"100%",background:"#1a73e8",color:"#fff",border:"none",borderRadius:8,padding:"11px",fontSize:15,fontWeight:600,display:"flex",alignItems:"center",justifyContent:"center",gap:7}}>
+              {gcalBusy?<i className="ti ti-refresh spin" style={{fontSize:16}}/>:<i className="ti ti-refresh" style={{fontSize:16}}/>}
+              {gcalToken?"一鍵同步到 Google 日曆":"登入 Google 並同步"}
             </button>
-            <button onClick={syncToGcal} disabled={gcalBusy} style={{flex:1,background:gcalToken?"#1a73e8":"rgba(0,0,0,0.05)",color:gcalToken?"#fff":"#9A9994",border:"none",borderRadius:8,padding:"9px",fontSize:14,fontWeight:500,display:"flex",alignItems:"center",justifyContent:"center",gap:5}}>
-              {gcalBusy?<i className="ti ti-refresh spin" style={{fontSize:12}}/>:<i className="ti ti-refresh" style={{fontSize:12}}/>}同步任務
-            </button>
+            <p style={{margin:"7px 0 0",fontSize:12,color:"#9A9994",lineHeight:1.6}}>只會同步有設定截止日期的任務。已同步過的任務會更新，不會重複建立。</p>
           </div>}
           {gcalMsg&&<div style={{padding:"10px 14px",borderRadius:8,marginBottom:14,fontSize:13,lineHeight:1.6,
             background:gcalMsg.startsWith('✅')?"#F0FDF4":gcalMsg.startsWith('❌')?"#FEF2F2":"#FFFBEB",
@@ -544,7 +598,7 @@ function App() {
               1. <a href="https://console.cloud.google.com" target="_blank" style={{color:"#2563EB"}}>Google Cloud Console</a> → 建立專案<br/>
               2. API 程式庫 → 啟用 Google Calendar API<br/>
               3. 憑證 → 建立 OAuth 用戶端 ID（網頁應用程式）<br/>
-              4. 授權來源：<code style={{background:"rgba(0,0,0,0.05)",padding:"1px 4px",borderRadius:3}}>https://my-plan-a85df7.tiiny.site</code><br/>
+              4. 授權來源：<code style={{background:"rgba(0,0,0,0.05)",padding:"1px 4px",borderRadius:3}}>https://lu0527.github.io</code><br/>
               5. 複製用戶端 ID 貼到上方
             </div>
           </details>
@@ -567,6 +621,14 @@ function App() {
             </div>
           ):(
             <>
+              {configured&&<div style={{marginBottom:14,padding:"11px 13px",background:"#F0FDF4",border:"1px solid #BBF7D0",borderRadius:9}}>
+                <p style={{margin:"0 0 7px",fontSize:13,color:"#15803D",lineHeight:1.6}}>✅ 此瀏覽器已連線雲端。產生「一鍵連線網址」存成書籤，之後設定被清除時，點書籤就能自動恢復。</p>
+                <button onClick={makeConnectLink} style={{width:"100%",background:"#16A34A",color:"#fff",border:"none",borderRadius:7,padding:"8px",fontSize:14,fontWeight:500,cursor:"pointer"}}>產生並複製一鍵連線網址</button>
+                {linkUrl&&<div style={{marginTop:8}}>
+                  <input readOnly value={linkUrl} onFocus={e=>e.target.select()} style={{fontFamily:"var(--mono)",fontSize:11}}/>
+                  <p style={{margin:"6px 0 0",fontSize:12,color:"#B45309",lineHeight:1.6}}>⚠️ 這個網址內含你的金鑰，只存成自己的書籤，不要分享給別人，也不要貼到任何公開的地方。</p>
+                </div>}
+              </div>}
               <div style={{display:"flex",gap:4,marginBottom:14,background:"rgba(0,0,0,0.04)",padding:3,borderRadius:8}}>
                 {[["new","第一次設定"],["connect","其他裝置連線"]].map(([m,l])=>(
                   <button key={m} onClick={()=>{setCfgMode(m);setCfgErr("");}} style={{
