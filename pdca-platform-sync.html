@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>PDCA 工作管理平台</title>
+  <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone@7.23.6/babel.min.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.x/dist/tabler-icons.min.css"/>
+  <style>
+    :root {
+      --font: system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+      --mono: 'Consolas','Courier New',monospace;
+      --bg:    #ECEAE7;
+      --surf:  #FFFFFF;
+      --surf1: #F5F4F2;
+      --t1:    #1A1A18;
+      --t2:    #5A5A57;
+      --t3:    #9A9994;
+      --bdr:   rgba(0,0,0,0.09);
+      --bdr-m: rgba(0,0,0,0.14);
+      --plan:  #2563EB;  --plan-bg:#EFF6FF;  --plan-bdr:#BFDBFE;
+      --do:    #D97706;  --do-bg:  #FFFBEB;  --do-bdr:  #FDE68A;
+      --chk:   #7C3AED;  --chk-bg: #F5F3FF;  --chk-bdr: #DDD6FE;
+      --act:   #059669;  --act-bg: #ECFDF5;  --act-bdr: #A7F3D0;
+      --ok:    #16A34A;  --ok-bg:  #F0FDF4;
+      --bad:   #DC2626;  --bad-bg: #FEF2F2;
+      --warn:  #D97706;  --warn-bg:#FFFBEB;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      height: 100%; overflow: hidden;
+      font-family: var(--font);
+      font-size: 16px; line-height: 1.5;
+      color: var(--t1);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+    #root { height: 100%; display: flex; flex-direction: column; }
+    input, select, textarea {
+      font-family: var(--font); font-size: 15px;
+      color: var(--t1); background: var(--surf);
+      border: 1px solid var(--bdr-m);
+      border-radius: 7px; padding: 7px 11px;
+      outline: none; width: 100%;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--plan);
+      box-shadow: 0 0 0 3px rgba(37,99,235,.1);
+    }
+    button { font-family: var(--font); cursor: pointer; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .overlay {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,.42);
+      backdrop-filter: blur(2px);
+      display: flex; align-items: center; justify-content: center;
+      z-index: 400; padding: 20px;
+    }
+    .modal {
+      background: var(--surf); border-radius: 16px;
+      padding: 26px; width: 100%; max-width: 440px;
+      box-shadow: 0 20px 60px rgba(0,0,0,.14);
+      max-height: 90vh; overflow-y: auto;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { display: inline-block; animation: spin 1s linear infinite; }
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(0,0,0,.14); border-radius: 99px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const JB    = 'https://api.jsonbin.io/v3';
+const TODAY = new Date().toISOString().slice(0,10);
+const CAT_COLOR = { 工作:"#2563EB", 個人:"#7C3AED", 學習:"#059669", 健康:"#16A34A", 其他:"#6B7280" };
+const CATEGORIES = ["工作","個人","學習","健康","其他"];
+const PRIORITIES  = ["高","中","低"];
+const PRI_STYLE   = {
+  高: { bg:"#FEF2F2", c:"#DC2626" },
+  中: { bg:"#FFFBEB", c:"#D97706" },
+  低: { bg:"#F0FDF4", c:"#16A34A" },
+};
+const COLS = [
+  { id:"plan",  cn:"計劃", en:"Plan",  icon:"ti-calendar",    color:"#2563EB", bg:"#EFF6FF", bdr:"#BFDBFE" },
+  { id:"do",    cn:"執行", en:"Do",    icon:"ti-player-play", color:"#D97706", bg:"#FFFBEB", bdr:"#FDE68A" },
+  { id:"check", cn:"檢查", en:"Check", icon:"ti-chart-bar",   color:"#7C3AED", bg:"#F5F3FF", bdr:"#DDD6FE" },
+  { id:"act",   cn:"改善", en:"Act",   icon:"ti-refresh",     color:"#059669", bg:"#ECFDF5", bdr:"#A7F3D0" },
+];
+const INIT = [
+  { id:1, title:"完成季度報告",  cat:"工作", pri:"高", due:TODAY, status:"active",  note:"整理Q3數據", progress:40  },
+  { id:2, title:"準備客戶簡報",  cat:"工作", pri:"高", due:"",    status:"planned", note:"",           progress:0   },
+  { id:3, title:"閱讀設計書籍",  cat:"學習", pri:"中", due:"",    status:"done",    note:"",           progress:100 },
+  { id:4, title:"每週運動計劃",  cat:"健康", pri:"中", due:TODAY, status:"active",  note:"跑步30分鐘", progress:20  },
+  { id:5, title:"回覆重要郵件",  cat:"工作", pri:"低", due:"",    status:"done",    note:"",           progress:100 },
+  { id:6, title:"學習 React",    cat:"學習", pri:"高", due:"",    status:"planned", note:"",           progress:0   },
+];
+
+function App() {
+  /* ── State ── */
+  const [tasks,    setTasks]    = useState(()=>{ try{const s=localStorage.getItem('pdca-tasks');return s?JSON.parse(s):INIT;}catch{return INIT;} });
+  const [retro,    setRetro]    = useState(()=>{ try{return localStorage.getItem('pdca-retro')||"";}catch{return "";} });
+  const [uid,      setUid]      = useState(()=>{ try{return +localStorage.getItem('pdca-uid')||7;}catch{return 7;} });
+  const [apiKey,   setApiKey]   = useState(()=>{ try{return localStorage.getItem('pdca-apikey')||"";}catch{return "";} });
+  const [binId,    setBinId]    = useState(()=>{ try{return localStorage.getItem('pdca-binid')||"";}catch{return "";} });
+  const [syncSt,   setSyncSt]   = useState("idle");
+  const [loading,  setLoading]  = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [showCfg,  setShowCfg]  = useState(false);
+  const [showCal,  setShowCal]  = useState(false);
+  const [showGcal, setShowGcal] = useState(false);
+  const [form,     setForm]     = useState({title:"",note:"",pri:"中",due:"",cat:"工作"});
+  const [formErr,  setFormErr]  = useState("");
+  const [cfgMode,  setCfgMode]  = useState("new");
+  const [cfgKey,   setCfgKey]   = useState("");
+  const [cfgBin,   setCfgBin]   = useState("");
+  const [cfgErr,   setCfgErr]   = useState("");
+  const [cfgMsg,   setCfgMsg]   = useState("");
+  const [calDate,  setCalDate]  = useState(new Date());
+  const [editingDue,   setEditingDue]   = useState(null);
+  const [editingPNote, setEditingPNote] = useState(null);
+  const [pNoteVal,     setPNoteVal]     = useState("");
+  const [gcalCid,   setGcalCid]   = useState(()=>{ try{return localStorage.getItem('pdca-gcal-cid')||'';}catch{return '';} });
+  const [gcalToken, setGcalToken] = useState(null);
+  const [gcalEvts,  setGcalEvts]  = useState(()=>{ try{const s=localStorage.getItem('pdca-gcal-evts');return s?JSON.parse(s):{};}catch{return {};} });
+  const [gcalMsg,   setGcalMsg]   = useState('');
+  const [gcalBusy,  setGcalBusy]  = useState(false);
+  const [cidInput,  setCidInput]  = useState('');
+  const [now, setNow] = useState(new Date());
+  const saveRef   = useRef(null);
+  const loadedRef = useRef(false);
+  const gisRef    = useRef(null);
+  const configured = !!(apiKey && binId);
+
+  /* ── Live clock ── */
+  useEffect(()=>{ const id=setInterval(()=>setNow(new Date()),1000); return()=>clearInterval(id); },[]);
+  /* ── Cloud sync ── */
+  useEffect(()=>{ if(configured && !loadedRef.current){ loadedRef.current=true; loadCloud(); } },[]);
+  useEffect(()=>{ try{localStorage.setItem('pdca-tasks',JSON.stringify(tasks));}catch{} },[tasks]);
+  useEffect(()=>{ try{localStorage.setItem('pdca-retro',retro);}catch{} },[retro]);
+  useEffect(()=>{ try{localStorage.setItem('pdca-uid',String(uid));}catch{} },[uid]);
+  useEffect(()=>{
+    if(!configured||loading) return;
+    setSyncSt("pending");
+    clearTimeout(saveRef.current);
+    saveRef.current=setTimeout(()=>saveCloud(tasks,retro,uid),2500);
+    return()=>clearTimeout(saveRef.current);
+  },[tasks,retro,uid]);
+
+  async function loadCloud(){
+    setLoading(true); setSyncSt("syncing");
+    try{
+      const r=await fetch(`${JB}/b/${binId}/latest`,{headers:{"X-Master-Key":apiKey}});
+      if(!r.ok) throw new Error();
+      const d=await r.json();
+      if(d.record){
+        if(d.record.tasks) setTasks(d.record.tasks);
+        if(d.record.retro!==undefined) setRetro(d.record.retro);
+        if(d.record.uid) setUid(d.record.uid);
+      }
+      setSyncSt("saved");
+    }catch{ setSyncSt("error"); }
+    finally{ setLoading(false); }
+  }
+  async function saveCloud(t,r,u){
+    setSyncSt("syncing");
+    try{
+      await fetch(`${JB}/b/${binId}`,{method:"PUT",
+        headers:{"Content-Type":"application/json","X-Master-Key":apiKey},
+        body:JSON.stringify({tasks:t,retro:r,uid:u})});
+      setSyncSt("saved");
+    }catch{ setSyncSt("error"); }
+  }
+
+  /* ── Google Calendar ── */
+  useEffect(()=>{
+    if(!gcalCid) return;
+    const tryInit=()=>{
+      if(!window.google?.accounts?.oauth2) return false;
+      gisRef.current=google.accounts.oauth2.initTokenClient({
+        client_id:gcalCid,
+        scope:'https://www.googleapis.com/auth/calendar.events',
+        callback:r=>{
+          if(r.error){setGcalMsg('❌ 授權失敗：'+r.error);return;}
+          setGcalToken(r.access_token);
+          setGcalMsg('✅ 已連接！請點「同步任務」');
+        }
+      });
+      return true;
+    };
+    if(!tryInit()){const id=setInterval(()=>{if(tryInit())clearInterval(id);},600);return()=>clearInterval(id);}
+  },[gcalCid]);
+
+  function saveGcalCid(){
+    const cid=cidInput.replace(/[^ -~]/g,'').trim();
+    if(!cid){setGcalMsg('請輸入 Client ID');return;}
+    try{localStorage.setItem('pdca-gcal-cid',cid);}catch{}
+    setGcalCid(cid); setGcalMsg('✅ 已儲存。請點「登入 Google」授權。');
+  }
+  async function syncToGcal(){
+    if(!gcalToken){gisRef.current?.requestAccessToken();return;}
+    const withDue=tasks.filter(t=>t.due);
+    if(!withDue.length){setGcalMsg('⚠️ 沒有設定截止日期的任務');return;}
+    setGcalBusy(true); setGcalMsg('同步中...');
+    const newEvts={...gcalEvts};
+    let ok=0,fail=0;
+    for(const t of withDue){
+      const ev={
+        summary:(t.status==='done'?'✓ ':'')+t.title,
+        description:[t.note,t.progressNote,`優先：${t.pri} | 分類：${t.cat} | 進度：${t.progress??0}%`].filter(Boolean).join('\n\n'),
+        start:{date:t.due},end:{date:t.due},
+        colorId:t.pri==='高'?'11':t.pri==='中'?'5':'2',
+      };
+      try{
+        let r,eid=newEvts[t.id];
+        if(eid){
+          r=await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eid}`,{
+            method:'PUT',headers:{'Authorization':`Bearer ${gcalToken}`,'Content-Type':'application/json'},
+            body:JSON.stringify(ev)});
+          if(r.status===404||r.status===410) eid=null;
+        }
+        if(!eid){
+          r=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events',{
+            method:'POST',headers:{'Authorization':`Bearer ${gcalToken}`,'Content-Type':'application/json'},
+            body:JSON.stringify(ev)});
+        }
+        if(r?.ok){const d=await r.json();newEvts[t.id]=d.id;ok++;}
+        else{fail++;}
+      }catch{fail++;}
+    }
+    setGcalEvts(newEvts);
+    try{localStorage.setItem('pdca-gcal-evts',JSON.stringify(newEvts));}catch{}
+    setGcalBusy(false);
+    setGcalMsg(`✅ 完成！${ok} 件已同步${fail?`，${fail} 件失敗`:''}。`);
+  }
+
+  /* ── Settings handlers ── */
+  async function handleCreate(){
+    const k=cfgKey.replace(/[^ -~]/g,'').trim();
+    if(!k){setCfgErr("請輸入 API 金鑰");return;}
+    setCfgErr(""); setCfgMsg("建立中...");
+    try{
+      const r=await fetch(`${JB}/b`,{method:"POST",
+        headers:{"Content-Type":"application/json","X-Master-Key":k,"X-Bin-Name":"PDCA-Tasks"},
+        body:JSON.stringify({tasks,retro,uid})});
+      if(!r.ok){const e=await r.json();throw new Error(e.message||"建立失敗");}
+      const d=await r.json();
+      localStorage.setItem('pdca-apikey',k); localStorage.setItem('pdca-binid',d.metadata.id);
+      setApiKey(k); setBinId(d.metadata.id); setSyncSt("saved");
+      setCfgMsg(`✅ 建立成功！\n\n連線碼：\n${d.metadata.id}\n\n請截圖記下連線碼。`);
+    }catch(e){setCfgErr(e.message);setCfgMsg("");}
+  }
+  async function handleConnect(){
+    const k=cfgKey.replace(/[^ -~]/g,'').trim();
+    const b=cfgBin.replace(/[^ -~]/g,'').trim();
+    if(!k||!b){setCfgErr("請輸入 API 金鑰和連線碼");return;}
+    setCfgErr(""); setCfgMsg("連線中...");
+    try{
+      const r=await fetch(`${JB}/b/${b}/latest`,{headers:{"X-Master-Key":k}});
+      if(!r.ok) throw new Error("連線失敗，請確認 API 金鑰和連線碼");
+      const d=await r.json();
+      localStorage.setItem('pdca-apikey',k); localStorage.setItem('pdca-binid',b);
+      setApiKey(k); setBinId(b);
+      if(d.record){
+        if(d.record.tasks) setTasks(d.record.tasks);
+        if(d.record.retro!==undefined) setRetro(d.record.retro);
+        if(d.record.uid) setUid(d.record.uid);
+      }
+      setSyncSt("saved"); setCfgMsg("✅ 連線成功！資料已同步。");
+    }catch(e){setCfgErr(e.message);setCfgMsg("");}
+  }
+
+  /* ── Task operations ── */
+  const byDue=(a,b)=>{if(!a.due&&!b.due)return 0;if(!a.due)return 1;if(!b.due)return -1;return a.due<b.due?-1:1;};
+  const planned = tasks.filter(t=>t.status==="planned").sort(byDue);
+  const active  = tasks.filter(t=>t.status==="active").sort(byDue);
+  const done    = tasks.filter(t=>t.status==="done").sort(byDue);
+  const overdue = tasks.filter(t=>t.status!=="done"&&t.due&&t.due<TODAY).sort(byDue);
+  const total   = tasks.length;
+  const pct     = total>0?Math.round((done.length/total)*100):0;
+  const catStats= CATEGORIES.map(c=>{
+    const ct=tasks.filter(t=>t.cat===c), cd=ct.filter(t=>t.status==="done").length;
+    return{c,total:ct.length,done:cd,pct:ct.length>0?Math.round((cd/ct.length)*100):0};
+  }).filter(x=>x.total>0);
+  const R=34, CIRC=2*Math.PI*R, ringDash=(CIRC*pct)/100;
+
+  function addTask(){
+    if(!form.title.trim()){setFormErr("請輸入任務名稱");return;}
+    setTasks(ts=>[...ts,{...form,id:uid,status:"planned",progress:0}]);
+    setUid(n=>n+1); setForm({title:"",note:"",pri:"中",due:"",cat:"工作"});
+    setFormErr(""); setShowForm(false);
+  }
+  function move(id,status){setTasks(ts=>ts.map(t=>t.id===id?{...t,status}:t));}
+  function remove(id){setTasks(ts=>ts.filter(t=>t.id!==id));}
+  function editDue(id,v){setTasks(ts=>ts.map(t=>t.id===id?{...t,due:v}:t));setEditingDue(null);}
+  function setProgress(id,p){setTasks(ts=>ts.map(t=>t.id===id?{...t,progress:p}:t));}
+  function saveProgressNote(id){
+    setTasks(ts=>ts.map(t=>t.id===id?{...t,progressNote:pNoteVal.trim()}:t));
+    setEditingPNote(null); setPNoteVal("");
+  }
+  function openPNote(t){setEditingPNote(t.id); setPNoteVal(t.progressNote||"");}
+
+  /* ── Calendar helpers ── */
+  function calDays(y,m){
+    const first=new Date(y,m,1).getDay(), last=new Date(y,m+1,0).getDate(), days=[];
+    for(let i=0;i<first;i++) days.push(null);
+    for(let d=1;d<=last;d++) days.push(d);
+    return days;
+  }
+  function tasksOnDay(y,m,d){
+    const s=`${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    return tasks.filter(t=>t.due===s);
+  }
+
+  /* ── Sync indicator ── */
+  const syncIcon=()=>{
+    if(!configured) return <i className="ti ti-cloud-off" style={{color:"#C0BDB8",fontSize:13}} title="未設定雲端同步"/>;
+    if(syncSt==="syncing"||syncSt==="pending") return <i className="ti ti-refresh spin" style={{color:"#2563EB",fontSize:13}} title="同步中..."/>;
+    if(syncSt==="saved") return <i className="ti ti-cloud-check" style={{color:"#16A34A",fontSize:13}} title="已同步"/>;
+    if(syncSt==="error") return <i className="ti ti-cloud-x" style={{color:"#DC2626",fontSize:13}} title="同步失敗"/>;
+    return null;
+  };
+
+  /* ── Task card ── */
+  const renderCard=(t,actions,col)=>{
+    const isOD=t.status!=="done"&&t.due&&t.due<TODAY;
+    const p=t.status==="done"?100:(t.progress??0);
+    const barC=p===100?"#16A34A":col.color;
+    const STEPS=[0,25,50,75,100];
+    return(
+      <div key={t.id} style={{
+        background:"#fff", borderRadius:9,
+        border:"1px solid rgba(0,0,0,0.07)",
+        borderLeft:`3px solid ${t.status==="done"?"rgba(0,0,0,0.1)":col.color}`,
+        padding:"10px 12px", marginBottom:7,
+        boxShadow:"0 1px 3px rgba(0,0,0,0.04)",
+      }}>
+        {/* Title */}
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:5,marginBottom:6}}>
+          <span style={{fontSize:14,fontWeight:500,lineHeight:1.4,flex:1,
+            color:t.status==="done"?"#9A9994":"#1A1A18",
+            textDecoration:t.status==="done"?"line-through":"none"}}>{t.title}</span>
+          <button onClick={()=>remove(t.id)} style={{
+            background:"none",border:"none",color:"#C0BDB8",cursor:"pointer",
+            padding:"1px 2px",flexShrink:0,fontSize:11,borderRadius:3,lineHeight:1}}>
+            <i className="ti ti-x"/>
+          </button>
+        </div>
+
+        {/* Note */}
+        {t.note&&<p style={{fontSize:13,color:"#6B7280",margin:"0 0 7px",lineHeight:1.5}}>{t.note}</p>}
+
+        {/* Badges + date */}
+        <div style={{display:"flex",gap:3,flexWrap:"wrap",alignItems:"center",marginBottom:7}}>
+          <span style={{fontSize:12,fontWeight:600,padding:"2px 8px",borderRadius:99,
+            background:PRI_STYLE[t.pri].bg,color:PRI_STYLE[t.pri].c}}>{t.pri}</span>
+          <span style={{fontSize:12,padding:"2px 8px",borderRadius:99,
+            background:CAT_COLOR[t.cat]+"18",color:CAT_COLOR[t.cat]}}>{t.cat}</span>
+          {editingDue===t.id
+            ?<input type="date" defaultValue={t.due} autoFocus
+                style={{fontSize:12,padding:"2px 7px",borderRadius:5,border:"1px solid "+col.color,outline:"none",width:"auto",color:"#1A1A18",background:"#fff"}}
+                onChange={e=>e.target.value&&editDue(t.id,e.target.value)}
+                onBlur={e=>{if(e.target.value)editDue(t.id,e.target.value);else setEditingDue(null);}}
+                onKeyDown={e=>{if(e.key==="Escape")setEditingDue(null);}}/>
+            :<span onClick={()=>setEditingDue(t.id)} title="點擊修改日期"
+                style={{fontSize:12,display:"flex",alignItems:"center",gap:3,cursor:"pointer",
+                  color:isOD?"#DC2626":"#9A9994",borderRadius:4,padding:"2px 5px"}}>
+                <i className={`ti ${isOD?"ti-alert-circle":"ti-calendar"}`} style={{fontSize:12}}/>
+                {t.due||"＋日期"}
+                <i className="ti ti-pencil" style={{fontSize:10,opacity:.4}}/>
+              </span>}
+        </div>
+
+        {/* Progress bar */}
+        <div style={{marginBottom:7}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:3}}>
+            <span style={{fontSize:12,color:"#9A9994"}}>進度</span>
+            <span style={{fontSize:12,fontWeight:600,color:p===100?"#16A34A":p>0?col.color:"#9A9994"}}>{p}%</span>
+          </div>
+          <div onClick={e=>{
+            if(t.status==="done") return;
+            const rect=e.currentTarget.getBoundingClientRect();
+            const clicked=Math.round(((e.clientX-rect.left)/rect.width)*100);
+            const snapped=STEPS.reduce((a,b)=>Math.abs(b-clicked)<Math.abs(a-clicked)?b:a);
+            setProgress(t.id,snapped);
+          }} style={{height:5,borderRadius:99,background:"rgba(0,0,0,0.07)",
+            cursor:t.status==="done"?"default":"pointer",overflow:"hidden"}}>
+            <div style={{height:"100%",width:`${p}%`,borderRadius:99,background:barC,transition:"width .3s ease"}}/>
+          </div>
+          {t.status!=="done"&&(
+            <div style={{display:"flex",gap:2,marginTop:3}}>
+              {STEPS.map(s=>(
+                <button key={s} onClick={()=>setProgress(t.id,s)} style={{
+                  flex:1,fontSize:11,padding:"2px 0",borderRadius:4,
+                  border:`1px solid ${p===s?barC+"55":"rgba(0,0,0,0.09)"}`,
+                  background:p===s?barC+"15":"transparent",
+                  color:p===s?barC:"#9A9994",fontWeight:p===s?600:400}}>
+                  {s}%
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Progress note */}
+        <div style={{marginBottom:actions?.length?7:0}}>
+          {editingPNote===t.id?(
+            <div>
+              <textarea autoFocus rows={2} value={pNoteVal}
+                onChange={e=>setPNoteVal(e.target.value)}
+                onKeyDown={e=>{if(e.key==="Escape"){setEditingPNote(null);setPNoteVal("");}}}
+                placeholder="記錄進度備註…"
+                style={{fontSize:13,padding:"6px 10px",borderRadius:6,resize:"vertical",lineHeight:1.5,
+                  border:"1px solid "+col.color,boxShadow:"0 0 0 2px "+col.color+"22"}}/>
+              <div style={{display:"flex",gap:4,marginTop:3,justifyContent:"flex-end"}}>
+                <button onClick={()=>{setEditingPNote(null);setPNoteVal("");}} style={{fontSize:12,padding:"3px 10px",borderRadius:5,border:"1px solid rgba(0,0,0,0.12)",background:"transparent",color:"#9A9994"}}>取消</button>
+                <button onClick={()=>saveProgressNote(t.id)} style={{fontSize:12,padding:"3px 10px",borderRadius:5,border:"none",background:col.color,color:"#fff",fontWeight:500}}>儲存</button>
+              </div>
+            </div>
+          ):t.progressNote?(
+            <div onClick={()=>openPNote(t)} title="點擊編輯" style={{
+              fontSize:13,color:"#5A5A57",background:"rgba(0,0,0,0.025)",
+              borderRadius:6,padding:"4px 8px",cursor:"pointer",lineHeight:1.5,
+              border:"1px solid rgba(0,0,0,0.07)",whiteSpace:"pre-wrap",position:"relative"}}>
+              <i className="ti ti-notes" style={{fontSize:12,marginRight:4,opacity:.5}}/>
+              {t.progressNote}
+              <i className="ti ti-pencil" style={{fontSize:9,opacity:.3,position:"absolute",top:4,right:6}}/>
+            </div>
+          ):(
+            <button onClick={()=>openPNote(t)} style={{
+              fontSize:12,color:"#C0BDB8",background:"none",
+              border:"1px dashed rgba(0,0,0,0.11)",borderRadius:6,padding:"4px 9px",
+              width:"100%",textAlign:"left",display:"flex",alignItems:"center",gap:4}}>
+              <i className="ti ti-pencil-plus" style={{fontSize:12}}/>新增備註
+            </button>
+          )}
+        </div>
+
+        {/* Action buttons */}
+        {actions?.length>0&&(
+          <div style={{display:"flex",gap:4,flexWrap:"wrap"}}>
+            {actions.map((a,i)=>(
+              <button key={i} onClick={a.onClick} style={{
+                flex:1,fontSize:12,fontWeight:500,padding:"4px 10px",borderRadius:5,
+                border:`1px solid ${a.outline?a.color+"44":"transparent"}`,
+                background:a.outline?"transparent":a.color+"15",color:a.color,
+                display:"flex",alignItems:"center",justifyContent:"center",gap:4}}>
+                <i className={`ti ${a.icon}`} style={{fontSize:12}}/>{a.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /* ── Column header ── */
+  const ColHeader=({col,count,badge})=>(
+    <div style={{
+      background:`linear-gradient(135deg,${col.color}16,${col.color}08)`,
+      border:`1px solid ${col.bdr}`,
+      borderRadius:11,padding:"9px 13px",marginBottom:9,
+      display:"flex",alignItems:"center",justifyContent:"space-between",flexShrink:0,
+    }}>
+      <div style={{display:"flex",alignItems:"center",gap:6}}>
+        <i className={`ti ${col.icon}`} style={{fontSize:15,color:col.color}}/>
+        <span style={{fontSize:14,fontWeight:600,color:col.color}}>{col.cn}</span>
+        <span style={{fontSize:12,color:col.color,opacity:.6}}>{col.en}</span>
+      </div>
+      {badge||<span style={{fontSize:12,fontWeight:700,background:col.color,color:"#fff",borderRadius:99,padding:"2px 10px",minWidth:22,textAlign:"center"}}>{count}</span>}
+    </div>
+  );
+
+  /* ── Google G SVG ── */
+  const GoogleG=({size=14,active=false})=>(
+    <svg width={size} height={size} viewBox="0 0 24 24">
+      <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill={active?"#4285F4":"#9A9994"}/>
+      <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill={active?"#34A853":"#9A9994"}/>
+      <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill={active?"#FBBC05":"#9A9994"}/>
+      <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill={active?"#EA4335":"#9A9994"}/>
+    </svg>
+  );
+
+  /* ── Btn helper ── */
+  const Btn=({onClick,title,active,children,style:s})=>(
+    <button onClick={onClick} title={title} style={{
+      padding:"6px 10px",borderRadius:7,
+      border:`1px solid ${active?"#2563EB":"rgba(0,0,0,0.12)"}`,
+      background:active?"#EFF6FF":"transparent",
+      color:active?"#2563EB":"#5A5A57",
+      display:"flex",alignItems:"center",gap:4,...s}}>
+      {children}
+    </button>
+  );
+
+  /* ════════════════════════════════════
+     RENDER
+  ════════════════════════════════════ */
+  return(
+    <div style={{display:"flex",flexDirection:"column",height:"100%",overflow:"hidden"}}>
+
+      {/* Loading */}
+      {loading&&<div style={{position:"fixed",inset:0,background:"rgba(255,255,255,.88)",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",zIndex:500}}>
+        <i className="ti ti-refresh spin" style={{fontSize:30,color:"#2563EB",marginBottom:10}}/>
+        <p style={{color:"#5A5A57",fontSize:15,margin:0}}>從雲端載入資料中...</p>
+      </div>}
+
+      {/* ── Google Calendar Modal ── */}
+      {showGcal&&<div className="overlay">
+        <div className="modal">
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
+            <h2 style={{margin:0,fontSize:17,fontWeight:600,color:"#1A1A18",display:"flex",alignItems:"center",gap:8}}>
+              <GoogleG size={20} active/> Google 日曆同步
+            </h2>
+            <button onClick={()=>setShowGcal(false)} style={{background:"none",border:"none",color:"#9A9994",cursor:"pointer",fontSize:16,padding:4}}><i className="ti ti-x"/></button>
+          </div>
+          <div style={{marginBottom:14}}>
+            <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>Google OAuth Client ID</label>
+            <input value={cidInput||gcalCid} onChange={e=>setCidInput(e.target.value)} placeholder="xxxx.apps.googleusercontent.com" style={{fontFamily:"var(--mono)",fontSize:12}}/>
+            <button onClick={saveGcalCid} style={{marginTop:8,width:"100%",background:"#2563EB",color:"#fff",border:"none",borderRadius:8,padding:"9px",fontSize:14,fontWeight:500,cursor:"pointer"}}>儲存 Client ID</button>
+          </div>
+          {gcalCid&&<div style={{display:"flex",gap:7,marginBottom:14}}>
+            <button onClick={()=>{setGcalMsg('');gisRef.current?.requestAccessToken();}} style={{flex:1,background:"#fff",color:"#333",border:"1px solid rgba(0,0,0,0.14)",borderRadius:8,padding:"9px",fontSize:14,fontWeight:500,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+              <GoogleG size={16} active/> 登入 Google
+            </button>
+            <button onClick={syncToGcal} disabled={gcalBusy} style={{flex:1,background:gcalToken?"#1a73e8":"rgba(0,0,0,0.05)",color:gcalToken?"#fff":"#9A9994",border:"none",borderRadius:8,padding:"9px",fontSize:14,fontWeight:500,display:"flex",alignItems:"center",justifyContent:"center",gap:5}}>
+              {gcalBusy?<i className="ti ti-refresh spin" style={{fontSize:12}}/>:<i className="ti ti-refresh" style={{fontSize:12}}/>}同步任務
+            </button>
+          </div>}
+          {gcalMsg&&<div style={{padding:"10px 14px",borderRadius:8,marginBottom:14,fontSize:13,lineHeight:1.6,
+            background:gcalMsg.startsWith('✅')?"#F0FDF4":gcalMsg.startsWith('❌')?"#FEF2F2":"#FFFBEB",
+            color:gcalMsg.startsWith('✅')?"#15803D":gcalMsg.startsWith('❌')?"#DC2626":"#D97706"}}>{gcalMsg}</div>}
+          <details style={{fontSize:13,color:"#6B7280"}}>
+            <summary style={{cursor:"pointer",fontWeight:500,color:"#2563EB",userSelect:"none"}}>📋 如何取得 Client ID？</summary>
+            <div style={{marginTop:8,lineHeight:1.9,background:"rgba(0,0,0,0.02)",padding:"10px 12px",borderRadius:8}}>
+              1. <a href="https://console.cloud.google.com" target="_blank" style={{color:"#2563EB"}}>Google Cloud Console</a> → 建立專案<br/>
+              2. API 程式庫 → 啟用 Google Calendar API<br/>
+              3. 憑證 → 建立 OAuth 用戶端 ID（網頁應用程式）<br/>
+              4. 授權來源：<code style={{background:"rgba(0,0,0,0.05)",padding:"1px 4px",borderRadius:3}}>https://my-plan-a85df7.tiiny.site</code><br/>
+              5. 複製用戶端 ID 貼到上方
+            </div>
+          </details>
+        </div>
+      </div>}
+
+      {/* ── Settings Modal ── */}
+      {showCfg&&<div className="overlay">
+        <div className="modal">
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
+            <h2 style={{margin:0,fontSize:17,fontWeight:600,color:"#1A1A18",display:"flex",alignItems:"center",gap:8}}>
+              <i className="ti ti-cloud" style={{color:"#2563EB",fontSize:18}}/>雲端同步設定
+            </h2>
+            <button onClick={()=>{setShowCfg(false);setCfgKey("");setCfgBin("");setCfgErr("");setCfgMsg("");}} style={{background:"none",border:"none",color:"#9A9994",cursor:"pointer",fontSize:16,padding:4}}><i className="ti ti-x"/></button>
+          </div>
+          {cfgMsg?(
+            <div>
+              <div style={{background:"#F0FDF4",border:"1px solid #BBF7D0",borderRadius:10,padding:"13px 15px",marginBottom:14,fontSize:13,color:"#15803D",whiteSpace:"pre-wrap",lineHeight:1.7}}>{cfgMsg}</div>
+              <button onClick={()=>{setShowCfg(false);setCfgMsg("");}} style={{width:"100%",background:"#2563EB",color:"#fff",border:"none",borderRadius:8,padding:"10px",fontSize:14,fontWeight:500,cursor:"pointer"}}>完成</button>
+            </div>
+          ):(
+            <>
+              <div style={{display:"flex",gap:4,marginBottom:14,background:"rgba(0,0,0,0.04)",padding:3,borderRadius:8}}>
+                {[["new","第一次設定"],["connect","其他裝置連線"]].map(([m,l])=>(
+                  <button key={m} onClick={()=>{setCfgMode(m);setCfgErr("");}} style={{
+                    flex:1,padding:"6px",border:"none",borderRadius:6,cursor:"pointer",
+                    fontSize:14,fontWeight:cfgMode===m?500:400,
+                    background:cfgMode===m?"#fff":"transparent",
+                    color:cfgMode===m?"#1A1A18":"#9A9994",
+                    boxShadow:cfgMode===m?"0 1px 3px rgba(0,0,0,.1)":"none"}}>{l}</button>
+                ))}
+              </div>
+              <div style={{display:"flex",flexDirection:"column",gap:11}}>
+                <div>
+                  <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:4}}>API 金鑰（Master Key）</label>
+                  <input value={cfgKey} onChange={e=>{setCfgKey(e.target.value);setCfgErr("");}} placeholder="貼上 jsonbin.io 的 Master Key…" style={{fontFamily:"var(--mono)",fontSize:12}}/>
+                </div>
+                {cfgMode==="connect"&&<div>
+                  <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:4}}>連線碼（Bin ID）</label>
+                  <input value={cfgBin} onChange={e=>{setCfgBin(e.target.value);setCfgErr("");}} placeholder="貼上連線碼…" style={{fontFamily:"var(--mono)",fontSize:12}}/>
+                </div>}
+                {cfgErr&&<p style={{margin:0,fontSize:13,color:"#DC2626",display:"flex",alignItems:"center",gap:3}}><i className="ti ti-alert-circle" style={{fontSize:13}}/>{cfgErr}</p>}
+                <button onClick={cfgMode==="new"?handleCreate:handleConnect} style={{background:"#2563EB",color:"#fff",border:"none",borderRadius:8,padding:"10px",fontSize:14,fontWeight:500,cursor:"pointer"}}>
+                  {cfgMode==="new"?"建立雲端儲存":"連接已有資料"}
+                </button>
+              </div>
+              <div style={{marginTop:14,padding:"10px 13px",background:"#EFF6FF",borderRadius:8,fontSize:13,color:"#1D4ED8",lineHeight:1.7}}>
+                前往 <a href="https://jsonbin.io" target="_blank" style={{color:"#2563EB"}}>jsonbin.io</a> 免費註冊 → Account → API Keys → 複製 Master Key
+              </div>
+            </>
+          )}
+        </div>
+      </div>}
+
+      {/* ── Add Task Modal ── */}
+      {showForm&&<div className="overlay">
+        <div className="modal">
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
+            <h2 style={{margin:0,fontSize:17,fontWeight:600,color:"#1A1A18",display:"flex",alignItems:"center",gap:7}}>
+              <i className="ti ti-plus-circle" style={{color:"#2563EB",fontSize:18}}/>新增計劃任務
+            </h2>
+            <button onClick={()=>{setShowForm(false);setFormErr("");}} style={{background:"none",border:"none",color:"#9A9994",cursor:"pointer",fontSize:16,padding:4}}><i className="ti ti-x"/></button>
+          </div>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            <div>
+              <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>任務名稱 *</label>
+              <input value={form.title} autoFocus onChange={e=>{setForm(f=>({...f,title:e.target.value}));setFormErr("");}} placeholder="輸入任務名稱…"/>
+              {formErr&&<p style={{margin:"4px 0 0",fontSize:13,color:"#DC2626"}}>{formErr}</p>}
+            </div>
+            <div>
+              <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>備註說明</label>
+              <textarea value={form.note} rows={2} placeholder="補充說明（選填）…" onChange={e=>setForm(f=>({...f,note:e.target.value}))} style={{resize:"none"}}/>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10}}>
+              <div>
+                <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>優先程度</label>
+                <select value={form.pri} onChange={e=>setForm(f=>({...f,pri:e.target.value}))}>{PRIORITIES.map(p=><option key={p}>{p}</option>)}</select>
+              </div>
+              <div>
+                <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>分類</label>
+                <select value={form.cat} onChange={e=>setForm(f=>({...f,cat:e.target.value}))}>{CATEGORIES.map(c=><option key={c}>{c}</option>)}</select>
+              </div>
+              <div>
+                <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>截止日期</label>
+                <input type="date" value={form.due} onChange={e=>setForm(f=>({...f,due:e.target.value}))}/>
+              </div>
+            </div>
+            <div style={{display:"flex",gap:8,justifyContent:"flex-end",paddingTop:4}}>
+              <button onClick={()=>{setShowForm(false);setFormErr("");}} style={{padding:"9px 18px",border:"1px solid rgba(0,0,0,0.12)",borderRadius:7,background:"transparent",color:"#5A5A57",fontSize:14}}>取消</button>
+              <button onClick={addTask} style={{background:"#2563EB",color:"#fff",border:"none",borderRadius:7,padding:"9px 22px",fontSize:14,fontWeight:500,cursor:"pointer"}}>新增至計劃</button>
+            </div>
+          </div>
+        </div>
+      </div>}
+
+      {/* ══ HEADER ══ */}
+      <div style={{
+        background:"#fff",borderBottom:"1px solid rgba(0,0,0,0.08)",
+        padding:"0 20px",height:50,display:"flex",alignItems:"center",
+        justifyContent:"space-between",flexShrink:0,
+        boxShadow:"0 1px 4px rgba(0,0,0,0.05)",
+      }}>
+        {/* Left */}
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <div style={{display:"flex",gap:4,alignItems:"center"}}>
+            {COLS.map(c=><div key={c.id} style={{width:7,height:7,borderRadius:99,background:c.color}}/>)}
+          </div>
+          <span style={{fontSize:16,fontWeight:700,color:"#1A1A18",letterSpacing:"-0.01em"}}>PDCA 工作管理</span>
+          {syncIcon()}
+        </div>
+        {/* Right */}
+        <div style={{display:"flex",gap:5,alignItems:"center"}}>
+          <span style={{fontSize:13,color:"#9A9994",marginRight:5}}>{TODAY}</span>
+
+          <Btn onClick={()=>setShowCal(s=>!s)} title="月曆" active={showCal}>
+            <i className="ti ti-calendar" style={{fontSize:13}}/>
+          </Btn>
+
+          <Btn onClick={()=>setShowGcal(true)} title="Google 日曆同步"
+            style={{border:`1px solid ${gcalToken?"#4285F4":"rgba(0,0,0,0.12)"}`,background:gcalToken?"#EFF6FF":"transparent"}}>
+            <GoogleG size={13} active={!!gcalToken}/>
+          </Btn>
+
+          <Btn onClick={()=>setShowCfg(true)} title="雲端同步設定">
+            <i className="ti ti-settings" style={{fontSize:13}}/>
+          </Btn>
+
+          <button onClick={()=>{setShowForm(true);setFormErr("");}} style={{
+            background:"#2563EB",color:"#fff",border:"none",borderRadius:7,
+            padding:"7px 16px",fontSize:14,fontWeight:500,cursor:"pointer",
+            display:"flex",alignItems:"center",gap:6}}>
+            <i className="ti ti-plus" style={{fontSize:14}}/>新增任務
+          </button>
+        </div>
+      </div>
+
+      {/* ══ CALENDAR PANEL ══ */}
+      {showCal&&(()=>{
+        const y=calDate.getFullYear(),m=calDate.getMonth();
+        const DOW=['日','一','二','三','四','五','六'];
+        const PRIC={高:'#DC2626',中:'#D97706',低:'#16A34A'};
+        return(
+          <div style={{background:"#fff",borderBottom:"1px solid rgba(0,0,0,0.08)",padding:"12px 20px",flexShrink:0}}>
+            <div style={{maxWidth:340,margin:"0 auto"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                <button onClick={()=>setCalDate(d=>new Date(d.getFullYear(),d.getMonth()-1,1))} style={{background:"none",border:"none",cursor:"pointer",fontSize:16,color:"#5A5A57",padding:"2px 6px",borderRadius:5}}>‹</button>
+                <span style={{fontSize:14,fontWeight:600,color:"#1A1A18"}}>{y}年{m+1}月</span>
+                <button onClick={()=>setCalDate(d=>new Date(d.getFullYear(),d.getMonth()+1,1))} style={{background:"none",border:"none",cursor:"pointer",fontSize:16,color:"#5A5A57",padding:"2px 6px",borderRadius:5}}>›</button>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2,marginBottom:2}}>
+                {DOW.map(d=><div key={d} style={{textAlign:"center",fontSize:11,fontWeight:500,color:"#9A9994",padding:"1px 0"}}>{d}</div>)}
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2}}>
+                {calDays(y,m).map((day,i)=>{
+                  if(!day) return <div key={i}/>;
+                  const dStr=`${y}-${String(m+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+                  const dt=tasksOnDay(y,m,day);
+                  const isToday=dStr===TODAY;
+                  const hasOD=dStr<TODAY&&dt.some(t=>t.status!=="done");
+                  return(
+                    <div key={day} style={{borderRadius:5,padding:"3px 2px",minHeight:34,textAlign:"center",
+                      background:isToday?"#EFF6FF":"transparent",
+                      border:isToday?"1px solid #BFDBFE":hasOD?"1px solid #FECACA":"1px solid transparent"}}>
+                      <div style={{fontSize:12,fontWeight:isToday?600:400,
+                        color:hasOD?"#DC2626":isToday?"#2563EB":"#1A1A18",marginBottom:2}}>{day}</div>
+                      <div style={{display:"flex",justifyContent:"center",gap:1,flexWrap:"wrap"}}>
+                        {dt.slice(0,3).map((t,j)=>(
+                          <span key={j} title={t.title} style={{width:4,height:4,borderRadius:99,display:"inline-block",
+                            background:t.status==="done"?"rgba(0,0,0,0.15)":PRIC[t.pri]||"#888"}}/>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ══ KANBAN BOARD ══ */}
+      <div style={{flex:1,overflowX:"auto",overflowY:"hidden",padding:"14px 16px"}}>
+        <div style={{
+          display:"grid",
+          gridTemplateColumns:"minmax(195px,245px) repeat(4,minmax(225px,1fr))",
+          gap:12,
+          height:"100%",
+          minWidth:1060,
+        }}>
+
+          {/* ── 時間日曆 ── */}
+          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+            {/* Clock */}
+            <div style={{
+              background:"linear-gradient(150deg,#1a3460 0%,#2563EB 100%)",
+              borderRadius:11,padding:"14px 12px",marginBottom:9,flexShrink:0,
+              boxShadow:"0 3px 10px rgba(37,99,235,0.28)",
+            }}>
+              <div style={{textAlign:"center",marginBottom:9}}>
+                <div style={{fontSize:44,fontWeight:700,fontFamily:"var(--mono)",letterSpacing:2,lineHeight:1,color:"#fff"}}>
+                  {String(now.getHours()).padStart(2,'0')}:{String(now.getMinutes()).padStart(2,'0')}
+                </div>
+                <div style={{fontSize:17,fontFamily:"var(--mono)",color:"rgba(255,255,255,0.45)",marginTop:4}}>:{String(now.getSeconds()).padStart(2,'0')}</div>
+              </div>
+              <div style={{textAlign:"center",paddingTop:9,borderTop:"1px solid rgba(255,255,255,.12)"}}>
+                <div style={{fontSize:14,fontWeight:600,color:"rgba(255,255,255,0.88)"}}>{['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][now.getDay()]}</div>
+                <div style={{fontSize:12,color:"rgba(255,255,255,0.5)",marginTop:3}}>{now.getFullYear()}.{String(now.getMonth()+1).padStart(2,'0')}.{String(now.getDate()).padStart(2,'0')}</div>
+              </div>
+            </div>
+            {/* Mini calendar */}
+            <div style={{background:"#fff",borderRadius:11,border:"1px solid rgba(0,0,0,0.07)",padding:"10px 11px",marginBottom:9,flexShrink:0,boxShadow:"0 1px 3px rgba(0,0,0,0.04)"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:7}}>
+                <button onClick={()=>setCalDate(d=>new Date(d.getFullYear(),d.getMonth()-1,1))} style={{background:"none",border:"none",cursor:"pointer",color:"#9A9994",fontSize:15,padding:"1px 4px",borderRadius:4}}>‹</button>
+                <span style={{fontSize:13,fontWeight:600,color:"#1A1A18"}}>{calDate.getFullYear()}年{calDate.getMonth()+1}月</span>
+                <button onClick={()=>setCalDate(d=>new Date(d.getFullYear(),d.getMonth()+1,1))} style={{background:"none",border:"none",cursor:"pointer",color:"#9A9994",fontSize:15,padding:"1px 4px",borderRadius:4}}>›</button>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:1,marginBottom:2}}>
+                {['日','一','二','三','四','五','六'].map(d=>(<div key={d} style={{textAlign:"center",fontSize:11,color:"#9A9994",padding:"1px 0",fontWeight:500}}>{d}</div>))}
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:1}}>
+                {calDays(calDate.getFullYear(),calDate.getMonth()).map((day,i)=>{
+                  if(!day) return <div key={i}/>;
+                  const cy=calDate.getFullYear(),cm=calDate.getMonth();
+                  const dStr=`${cy}-${String(cm+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+                  const dt=tasksOnDay(cy,cm,day);
+                  const isToday=dStr===TODAY;
+                  const hasOD=dStr<TODAY&&dt.some(t=>t.status!=="done");
+                  return(<div key={day} style={{borderRadius:4,padding:"2px 1px",minHeight:26,textAlign:"center",
+                    background:isToday?"#2563EB":"transparent",
+                    border:hasOD?"1px solid #FECACA":dt.length>0&&!isToday?"1px solid #BFDBFE":"1px solid transparent"}}>
+                    <div style={{fontSize:12,fontWeight:isToday?700:400,color:isToday?"#fff":hasOD?"#DC2626":"#1A1A18",marginBottom:1}}>{day}</div>
+                    {dt.length>0&&<div style={{display:"flex",justifyContent:"center",gap:1}}>
+                      {dt.slice(0,2).map((t,j)=>(<span key={j} style={{width:3,height:3,borderRadius:99,display:"inline-block",
+                        background:isToday?"rgba(255,255,255,.7)":t.status==="done"?"rgba(0,0,0,.2)":t.pri==="高"?"#DC2626":t.pri==="中"?"#D97706":"#16A34A"}}/>))}
+                    </div>}
+                  </div>);
+                })}
+              </div>
+            </div>
+            {/* Today tasks */}
+            <div style={{background:"#fff",borderRadius:11,border:"1px solid rgba(0,0,0,0.07)",padding:"10px 11px",flex:1,overflowY:"auto",boxShadow:"0 1px 3px rgba(0,0,0,0.04)"}}>
+              <p style={{margin:"0 0 8px",fontSize:13,fontWeight:600,color:"#5A5A57",display:"flex",alignItems:"center",gap:4}}>
+                <i className="ti ti-list-check" style={{fontSize:14}}/>今日任務
+              </p>
+              {tasks.filter(t=>t.due===TODAY).length===0
+                ?<p style={{margin:0,fontSize:12,color:"#9A9994",textAlign:"center",padding:"14px 0"}}>今天沒有截止任務</p>
+                :tasks.filter(t=>t.due===TODAY).map(t=>(
+                <div key={t.id} style={{display:"flex",alignItems:"flex-start",gap:5,marginBottom:5,
+                  padding:"5px 7px",borderRadius:6,
+                  background:t.status==="done"?"rgba(0,0,0,0.02)":"rgba(37,99,235,0.03)",
+                  border:"1px solid rgba(0,0,0,0.06)"}}>
+                  <span style={{width:6,height:6,borderRadius:99,marginTop:4,flexShrink:0,
+                    background:t.status==="done"?"rgba(0,0,0,.15)":t.pri==="高"?"#DC2626":t.pri==="中"?"#D97706":"#16A34A"}}/>
+                  <span style={{fontSize:12,flex:1,lineHeight:1.45,
+                    color:t.status==="done"?"#9A9994":"#1A1A18",
+                    textDecoration:t.status==="done"?"line-through":"none"}}>{t.title}</span>
+                  <span style={{fontSize:11,flexShrink:0,color:t.status==="done"?"#16A34A":t.status==="active"?"#D97706":"#9A9994"}}>
+                    {t.status==="done"?"✓":t.status==="active"?"●":"○"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* ── 計劃 Plan ── */}
+          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+            <ColHeader col={COLS[0]} count={planned.length}/>
+            <div style={{flex:1,overflowY:"auto",paddingBottom:4}}>
+              {planned.length===0
+                ?<div style={{textAlign:"center",padding:"20px 14px",background:"rgba(255,255,255,.5)",borderRadius:9,border:"1px dashed rgba(0,0,0,0.1)"}}>
+                  <i className="ti ti-calendar" style={{fontSize:22,display:"block",marginBottom:5,color:"rgba(0,0,0,0.1)"}}/>
+                  <p style={{margin:0,fontSize:13,color:"#9A9994"}}>點「新增任務」開始規劃</p>
+                </div>
+                :planned.map(t=>renderCard(t,[
+                  {label:"開始執行",icon:"ti-player-play",color:COLS[1].color,onClick:()=>move(t.id,"active")}
+                ],COLS[0]))}
+            </div>
+          </div>
+
+          {/* ── 執行 Do ── */}
+          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+            <ColHeader col={COLS[1]} count={active.length}/>
+            <div style={{flex:1,overflowY:"auto",paddingBottom:4}}>
+              {active.length===0
+                ?<div style={{textAlign:"center",padding:"20px 14px",background:"rgba(255,255,255,.5)",borderRadius:9,border:"1px dashed rgba(0,0,0,0.1)"}}>
+                  <i className="ti ti-player-play" style={{fontSize:22,display:"block",marginBottom:5,color:"rgba(0,0,0,0.1)"}}/>
+                  <p style={{margin:0,fontSize:13,color:"#9A9994"}}>從計劃移入執行中的任務</p>
+                </div>
+                :active.map(t=>renderCard(t,[
+                  {label:"完成",icon:"ti-check",color:COLS[2].color,onClick:()=>move(t.id,"done")},
+                  {label:"退回",icon:"ti-arrow-left",color:COLS[0].color,onClick:()=>move(t.id,"planned"),outline:true},
+                ],COLS[1]))}
+            </div>
+          </div>
+
+          {/* ── 檢查 Check ── */}
+          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+            <ColHeader col={COLS[2]} count={done.length}/>
+            <div style={{flex:1,overflowY:"auto",paddingBottom:4}}>
+              {/* Stats widget */}
+              <div style={{background:"#fff",borderRadius:9,border:"1px solid rgba(0,0,0,0.07)",padding:"12px 13px",marginBottom:7,boxShadow:"0 1px 3px rgba(0,0,0,0.04)"}}>
+                <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:catStats.length>0?10:0}}>
+                  <svg width={72} height={72} viewBox="0 0 76 76">
+                    <circle cx={38} cy={38} r={R} fill="none" stroke="rgba(0,0,0,0.07)" strokeWidth={8}/>
+                    <circle cx={38} cy={38} r={R} fill="none"
+                      stroke={pct===100?"#16A34A":COLS[2].color} strokeWidth={8}
+                      strokeDasharray={`${ringDash.toFixed(1)} ${CIRC.toFixed(1)}`}
+                      strokeLinecap="round" transform="rotate(-90 38 38)"
+                      style={{transition:"stroke-dasharray .5s ease"}}/>
+                    <text x={38} y={34} textAnchor="middle" fontSize={15} fontWeight={700} fill="#1A1A18" fontFamily="Consolas,monospace">{pct}%</text>
+                    <text x={38} y={49} textAnchor="middle" fontSize={9} fill="#9A9994">完成率</text>
+                  </svg>
+                  <div style={{flex:1}}>
+                    {[
+                      {l:"全部任務", v:total,         c:"#1A1A18"},
+                      {l:"已完成",   v:done.length,   c:"#16A34A"},
+                      {l:"執行中",   v:active.length, c:"#D97706"},
+                      {l:"逾期",     v:overdue.length,c:overdue.length>0?"#DC2626":"#9A9994"},
+                    ].map(s=>(
+                      <div key={s.l} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:3}}>
+                        <span style={{fontSize:12,color:"#5A5A57"}}>{s.l}</span>
+                        <span style={{fontSize:14,fontWeight:700,color:s.c,fontFamily:"var(--mono)"}}>{s.v}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                {catStats.length>0&&(
+                  <div style={{paddingTop:8,borderTop:"1px solid rgba(0,0,0,0.06)"}}>
+                    {catStats.map(({c,total:ct,done:cd,pct:cp})=>(
+                      <div key={c} style={{marginBottom:5}}>
+                        <div style={{display:"flex",justifyContent:"space-between",marginBottom:2}}>
+                          <span style={{fontSize:11,color:CAT_COLOR[c],fontWeight:600}}>{c}</span>
+                          <span style={{fontSize:11,color:"#9A9994",fontFamily:"var(--mono)"}}>{cd}/{ct}</span>
+                        </div>
+                        <div style={{height:3,background:"rgba(0,0,0,0.07)",borderRadius:99,overflow:"hidden"}}>
+                          <div style={{height:"100%",width:`${cp}%`,background:CAT_COLOR[c],borderRadius:99,transition:"width .4s ease"}}/>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {done.map(t=>renderCard(t,[
+                {label:"重新執行",icon:"ti-refresh",color:COLS[1].color,onClick:()=>move(t.id,"active"),outline:true}
+              ],COLS[2]))}
+            </div>
+          </div>
+
+          {/* ── 改善 Act ── */}
+          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+            <ColHeader col={COLS[3]} count={overdue.length}
+              badge={overdue.length>0
+                ?<span style={{fontSize:12,fontWeight:700,background:"#DC2626",color:"#fff",borderRadius:99,padding:"2px 10px"}}>{overdue.length} 逾期</span>
+                :undefined}/>
+            <div style={{flex:1,overflowY:"auto",paddingBottom:4}}>
+              {/* Overdue */}
+              {overdue.length>0?(
+                <div style={{marginBottom:9}}>
+                  <p style={{fontSize:12,fontWeight:600,color:"#DC2626",margin:"0 0 6px",display:"flex",alignItems:"center",gap:4}}>
+                    <i className="ti ti-alert-triangle" style={{fontSize:13}}/>逾期任務
+                  </p>
+                  {overdue.map(t=>renderCard(t,[
+                    {label:"重新排程",icon:"ti-calendar",color:COLS[0].color,onClick:()=>move(t.id,"planned")},
+                    {label:"標記完成",icon:"ti-check",color:COLS[2].color,onClick:()=>move(t.id,"done")},
+                  ],COLS[3]))}
+                </div>
+              ):(
+                <div style={{textAlign:"center",padding:"10px",background:"#F0FDF4",borderRadius:8,border:"1px solid #BBF7D0",marginBottom:9}}>
+                  <p style={{margin:0,fontSize:13,color:"#15803D"}}>✓ 目前沒有逾期任務</p>
+                </div>
+              )}
+              {/* Retrospective */}
+              <div style={{background:"#fff",borderRadius:9,border:"1px solid rgba(0,0,0,0.07)",padding:"11px 13px",boxShadow:"0 1px 3px rgba(0,0,0,0.04)"}}>
+                <p style={{margin:"0 0 8px",fontSize:13,fontWeight:600,color:COLS[3].color,display:"flex",alignItems:"center",gap:4}}>
+                  <i className="ti ti-edit" style={{fontSize:14}}/>循環回顧 Retrospective
+                </p>
+                <textarea value={retro} onChange={e=>setRetro(e.target.value)} rows={7}
+                  placeholder="記錄問題、改善方向與下次行動計劃…"
+                  style={{resize:"vertical",fontSize:14,lineHeight:1.7,border:"1px solid rgba(0,0,0,0.09)",borderRadius:7}}/>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
