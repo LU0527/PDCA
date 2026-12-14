@@ -69,6 +69,38 @@
     }
     @keyframes spin { to { transform: rotate(360deg); } }
     .spin { display: inline-block; animation: spin 1s linear infinite; }
+    .mob-tabs{display:none}
+    .chev{display:none}
+    @media (max-width:768px){
+      html,body,#root{height:100dvh}
+      .hd-dots,.hd-date,.hd-cal,.hd-txt{display:none !important}
+      .hd{padding:0 12px !important}
+      .kb-scroll{overflow-x:hidden !important;padding:8px 10px !important}
+      .kb-grid{display:block !important;min-width:0 !important;height:100% !important}
+      .kb-col{display:none !important;height:100%}
+      .kb-grid[data-tab="today"] .kb-col[data-col="today"],
+      .kb-grid[data-tab="plan"] .kb-col[data-col="plan"],
+      .kb-grid[data-tab="do"] .kb-col[data-col="do"],
+      .kb-grid[data-tab="check"] .kb-col[data-col="check"],
+      .kb-grid[data-tab="act"] .kb-col[data-col="act"]{display:flex !important}
+      .kb-col[data-col="today"]{overflow-y:auto}
+      .kb-col[data-col="today"]>div:last-child{flex:none !important;min-height:140px}
+      .tcard:not(.open) .cd{display:none !important}
+      .tcard:not(.open) .pbar{pointer-events:none}
+      .tcard:not(.open) .xbtn{display:none !important}
+      .tcard .tcard-title{cursor:pointer}
+      .tcard .chev{display:inline-block;color:#9A9994;font-size:15px;transition:transform .15s;flex-shrink:0}
+      .tcard.open .chev{transform:rotate(180deg)}
+      .tcard.open .cd button{min-height:38px}
+      .mob-tabs{display:flex;flex-shrink:0;background:#fff;border-top:1px solid rgba(0,0,0,.1);padding-bottom:env(safe-area-inset-bottom)}
+      .mob-tab{flex:1;border:none;background:transparent;padding:8px 2px 7px;display:flex;flex-direction:column;align-items:center;gap:1px;font-size:13px;color:#9A9994;border-top:3px solid transparent}
+      .mob-tab.on{font-weight:600}
+      .mob-tab .n{font-size:11px;font-family:var(--mono)}
+      .overlay{padding:10px !important;align-items:flex-end !important}
+      .modal{padding:20px !important;max-width:100% !important;max-height:92vh}
+      .g3{grid-template-columns:1fr !important}
+      input,select,textarea{font-size:16px !important}
+    }
     ::-webkit-scrollbar { width: 4px; height: 4px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: rgba(0,0,0,.14); border-radius: 99px; }
@@ -162,6 +194,24 @@ function App() {
   const pendingSyncRef = useRef(false);   // 登入完成後自動執行日曆同步
   const syncRef   = useRef(null);
   const [linkUrl, setLinkUrl] = useState('');
+  const TABS=['today','plan','do','check','act'];
+  const [mobTab, setMobTab] = useState(()=>{ try{const v=localStorage.getItem('pdca-mobtab');return TABS.includes(v)?v:'today';}catch{return 'today';} });
+  const [openIds, setOpenIds] = useState({});
+  const touchRef = useRef(null);
+  function changeTab(t){ setMobTab(t); try{localStorage.setItem('pdca-mobtab',t);}catch{} }
+  function onTS(e){
+    if(window.innerWidth>768) return;
+    const t=e.touches[0]; touchRef.current={x:t.clientX,y:t.clientY,tag:e.target.tagName};
+  }
+  function onTE(e){
+    const s=touchRef.current; touchRef.current=null;
+    if(!s||window.innerWidth>768) return;
+    if(['INPUT','TEXTAREA','SELECT'].includes(s.tag)) return;
+    const t=e.changedTouches[0], dx=t.clientX-s.x, dy=t.clientY-s.y;
+    if(Math.abs(dx)<70||Math.abs(dx)<Math.abs(dy)*1.5) return;
+    const i=TABS.indexOf(mobTab), n=dx<0?i+1:i-1;
+    if(n>=0&&n<TABS.length) changeTab(TABS[n]);
+  }
   const configured = !!(apiKey && binId);
   syncRef.current = syncToGcal;
 
@@ -426,7 +476,7 @@ function App() {
     const barC=p===100?"#16A34A":col.color;
     const STEPS=[0,25,50,75,100];
     return(
-      <div key={t.id} style={{
+      <div key={t.id} className={"tcard"+(openIds[t.id]?" open":"")} style={{
         background:"#fff", borderRadius:9,
         border:"1px solid rgba(0,0,0,0.07)",
         borderLeft:`3px solid ${t.status==="done"?"rgba(0,0,0,0.1)":col.color}`,
@@ -434,11 +484,12 @@ function App() {
         boxShadow:"0 1px 3px rgba(0,0,0,0.04)",
       }}>
         {/* Title */}
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:5,marginBottom:6}}>
+        <div className="tcard-title" onClick={()=>setOpenIds(o=>({...o,[t.id]:!o[t.id]}))} style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:5,marginBottom:6}}>
           <span style={{fontSize:14,fontWeight:500,lineHeight:1.4,flex:1,
             color:t.status==="done"?"#9A9994":"#1A1A18",
             textDecoration:t.status==="done"?"line-through":"none"}}>{t.title}</span>
-          <button onClick={()=>remove(t.id)} style={{
+          <i className="ti ti-chevron-down chev"/>
+          <button className="xbtn" onClick={e=>{e.stopPropagation();remove(t.id);}} style={{
             background:"none",border:"none",color:"#C0BDB8",cursor:"pointer",
             padding:"1px 2px",flexShrink:0,fontSize:11,borderRadius:3,lineHeight:1}}>
             <i className="ti ti-x"/>
@@ -446,7 +497,7 @@ function App() {
         </div>
 
         {/* Note */}
-        {t.note&&<p style={{fontSize:13,color:"#6B7280",margin:"0 0 7px",lineHeight:1.5}}>{t.note}</p>}
+        {t.note&&<p className="cd" style={{fontSize:13,color:"#6B7280",margin:"0 0 7px",lineHeight:1.5}}>{t.note}</p>}
 
         {/* Badges + date */}
         <div style={{display:"flex",gap:3,flexWrap:"wrap",alignItems:"center",marginBottom:7}}>
@@ -475,7 +526,7 @@ function App() {
             <span style={{fontSize:12,color:"#9A9994"}}>進度</span>
             <span style={{fontSize:12,fontWeight:600,color:p===100?"#16A34A":p>0?col.color:"#9A9994"}}>{p}%</span>
           </div>
-          <div onClick={e=>{
+          <div className="pbar" onClick={e=>{
             if(t.status==="done") return;
             const rect=e.currentTarget.getBoundingClientRect();
             const clicked=Math.round(((e.clientX-rect.left)/rect.width)*100);
@@ -486,7 +537,7 @@ function App() {
             <div style={{height:"100%",width:`${p}%`,borderRadius:99,background:barC,transition:"width .3s ease"}}/>
           </div>
           {t.status!=="done"&&(
-            <div style={{display:"flex",gap:2,marginTop:3}}>
+            <div className="cd" style={{display:"flex",gap:2,marginTop:3}}>
               {STEPS.map(s=>(
                 <button key={s} onClick={()=>setProgress(t.id,s)} style={{
                   flex:1,fontSize:11,padding:"2px 0",borderRadius:4,
@@ -501,7 +552,7 @@ function App() {
         </div>
 
         {/* Progress note */}
-        <div style={{marginBottom:actions?.length?7:0}}>
+        <div className="cd" style={{marginBottom:actions?.length?7:0}}>
           {editingPNote===t.id?(
             <div>
               <textarea autoFocus rows={2} value={pNoteVal}
@@ -536,7 +587,7 @@ function App() {
 
         {/* Action buttons */}
         {actions?.length>0&&(
-          <div style={{display:"flex",gap:4,flexWrap:"wrap"}}>
+          <div className="cd" style={{display:"flex",gap:4,flexWrap:"wrap"}}>
             {actions.map((a,i)=>(
               <button key={i} onClick={a.onClick} style={{
                 flex:1,fontSize:12,fontWeight:500,padding:"4px 10px",borderRadius:5,
@@ -580,8 +631,8 @@ function App() {
   );
 
   /* ── Btn helper ── */
-  const Btn=({onClick,title,active,children,style:s})=>(
-    <button onClick={onClick} title={title} style={{
+  const Btn=({onClick,title,active,children,style:s,className})=>(
+    <button className={className} onClick={onClick} title={title} style={{
       padding:"6px 10px",borderRadius:7,
       border:`1px solid ${active?"#2563EB":"rgba(0,0,0,0.12)"}`,
       background:active?"#EFF6FF":"transparent",
@@ -720,7 +771,7 @@ function App() {
               <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>備註說明</label>
               <textarea value={form.note} rows={2} placeholder="補充說明（選填）…" onChange={e=>setForm(f=>({...f,note:e.target.value}))} style={{resize:"none"}}/>
             </div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10}}>
+            <div className="g3" style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10}}>
               <div>
                 <label style={{fontSize:13,fontWeight:500,color:"#5A5A57",display:"block",marginBottom:5}}>優先程度</label>
                 <select value={form.pri} onChange={e=>setForm(f=>({...f,pri:e.target.value}))}>{PRIORITIES.map(p=><option key={p}>{p}</option>)}</select>
@@ -743,7 +794,7 @@ function App() {
       </div>}
 
       {/* ══ HEADER ══ */}
-      <div style={{
+      <div className="hd" style={{
         background:"#fff",borderBottom:"1px solid rgba(0,0,0,0.08)",
         padding:"0 20px",height:50,display:"flex",alignItems:"center",
         justifyContent:"space-between",flexShrink:0,
@@ -751,7 +802,7 @@ function App() {
       }}>
         {/* Left */}
         <div style={{display:"flex",alignItems:"center",gap:10}}>
-          <div style={{display:"flex",gap:4,alignItems:"center"}}>
+          <div className="hd-dots" style={{display:"flex",gap:4,alignItems:"center"}}>
             {COLS.map(c=><div key={c.id} style={{width:7,height:7,borderRadius:99,background:c.color}}/>)}
           </div>
           <span style={{fontSize:16,fontWeight:700,color:"#1A1A18",letterSpacing:"-0.01em"}}>PDCA 工作管理</span>
@@ -759,9 +810,9 @@ function App() {
         </div>
         {/* Right */}
         <div style={{display:"flex",gap:5,alignItems:"center"}}>
-          <span style={{fontSize:13,color:"#9A9994",marginRight:5}}>{TODAY}</span>
+          <span className="hd-date" style={{fontSize:13,color:"#9A9994",marginRight:5}}>{TODAY}</span>
 
-          <Btn onClick={()=>setShowCal(s=>!s)} title="月曆" active={showCal}>
+          <Btn className="hd-cal" onClick={()=>setShowCal(s=>!s)} title="月曆" active={showCal}>
             <i className="ti ti-calendar" style={{fontSize:13}}/>
           </Btn>
 
@@ -778,7 +829,7 @@ function App() {
             background:"#2563EB",color:"#fff",border:"none",borderRadius:7,
             padding:"7px 16px",fontSize:14,fontWeight:500,cursor:"pointer",
             display:"flex",alignItems:"center",gap:6}}>
-            <i className="ti ti-plus" style={{fontSize:14}}/>新增任務
+            <i className="ti ti-plus" style={{fontSize:14}}/><span className="hd-txt">新增任務</span>
           </button>
         </div>
       </div>
@@ -828,8 +879,8 @@ function App() {
       })()}
 
       {/* ══ KANBAN BOARD ══ */}
-      <div style={{flex:1,overflowX:"auto",overflowY:"hidden",padding:"14px 16px"}}>
-        <div style={{
+      <div className="kb-scroll" onTouchStart={onTS} onTouchEnd={onTE} style={{flex:1,overflowX:"auto",overflowY:"hidden",padding:"14px 16px"}}>
+        <div className="kb-grid" data-tab={mobTab} style={{
           display:"grid",
           gridTemplateColumns:"minmax(195px,245px) repeat(4,minmax(225px,1fr))",
           gap:12,
@@ -838,7 +889,7 @@ function App() {
         }}>
 
           {/* ── 時間日曆 ── */}
-          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+          <div className="kb-col" data-col="today" style={{display:"flex",flexDirection:"column",minHeight:0}}>
             {/* Clock */}
             <div style={{
               background:"linear-gradient(150deg,#1a3460 0%,#2563EB 100%)",
@@ -912,7 +963,7 @@ function App() {
           </div>
 
           {/* ── 計劃 Plan ── */}
-          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+          <div className="kb-col" data-col="plan" style={{display:"flex",flexDirection:"column",minHeight:0}}>
             <ColHeader col={COLS[0]} count={planned.length}/>
             <div style={{flex:1,overflowY:"auto",paddingBottom:4}}>
               {planned.length===0
@@ -927,7 +978,7 @@ function App() {
           </div>
 
           {/* ── 執行 Do ── */}
-          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+          <div className="kb-col" data-col="do" style={{display:"flex",flexDirection:"column",minHeight:0}}>
             <ColHeader col={COLS[1]} count={active.length}/>
             <div style={{flex:1,overflowY:"auto",paddingBottom:4}}>
               {active.length===0
@@ -943,7 +994,7 @@ function App() {
           </div>
 
           {/* ── 檢查 Check ── */}
-          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+          <div className="kb-col" data-col="check" style={{display:"flex",flexDirection:"column",minHeight:0}}>
             <ColHeader col={COLS[2]} count={done.length}/>
             <div style={{flex:1,overflowY:"auto",paddingBottom:4}}>
               {/* Stats widget */}
@@ -996,7 +1047,7 @@ function App() {
           </div>
 
           {/* ── 改善 Act ── */}
-          <div style={{display:"flex",flexDirection:"column",minHeight:0}}>
+          <div className="kb-col" data-col="act" style={{display:"flex",flexDirection:"column",minHeight:0}}>
             <ColHeader col={COLS[3]} count={overdue.length}
               badge={overdue.length>0
                 ?<span style={{fontSize:12,fontWeight:700,background:"#DC2626",color:"#fff",borderRadius:99,padding:"2px 10px"}}>{overdue.length} 逾期</span>
@@ -1031,6 +1082,24 @@ function App() {
           </div>
 
         </div>
+      </div>
+
+      {/* ══ 手機版底部分頁 ══ */}
+      <div className="mob-tabs">
+        {[
+          ["today","今日","ti-clock",tasks.filter(t=>t.due===TODAY).length,"#2563EB"],
+          ["plan","計劃","ti-calendar",planned.length,COLS[0].color],
+          ["do","執行","ti-player-play",active.length,COLS[1].color],
+          ["check","檢查","ti-chart-bar",done.length,COLS[2].color],
+          ["act","改善","ti-refresh",overdue.length,COLS[3].color],
+        ].map(([id,label,icon,n,c])=>(
+          <button key={id} className={"mob-tab"+(mobTab===id?" on":"")} onClick={()=>changeTab(id)}
+            style={{color:mobTab===id?c:undefined,borderTopColor:mobTab===id?c:"transparent"}}>
+            <i className={`ti ${icon}`} style={{fontSize:18}}/>
+            <span>{label}</span>
+            <span className="n">{n}</span>
+          </button>
+        ))}
       </div>
     </div>
   );
