@@ -812,10 +812,6 @@ function App() {
         <div style={{display:"flex",gap:5,alignItems:"center"}}>
           <span className="hd-date" style={{fontSize:13,color:"#9A9994",marginRight:5}}>{TODAY}</span>
 
-          <Btn className="hd-cal" onClick={()=>setShowCal(s=>!s)} title="月曆" active={showCal}>
-            <i className="ti ti-calendar" style={{fontSize:13}}/>
-          </Btn>
-
           <Btn onClick={()=>setShowGcal(true)} title="Google 日曆同步"
             style={{border:`1px solid ${gcalToken?"#4285F4":"rgba(0,0,0,0.12)"}`,background:gcalToken?"#EFF6FF":"transparent"}}>
             <GoogleG size={13} active={!!gcalToken}/>
@@ -834,49 +830,7 @@ function App() {
         </div>
       </div>
 
-      {/* ══ CALENDAR PANEL ══ */}
-      {showCal&&(()=>{
-        const y=calDate.getFullYear(),m=calDate.getMonth();
-        const DOW=['日','一','二','三','四','五','六'];
-        const PRIC={高:'#DC2626',中:'#D97706',低:'#16A34A'};
-        return(
-          <div style={{background:"#fff",borderBottom:"1px solid rgba(0,0,0,0.08)",padding:"12px 20px",flexShrink:0}}>
-            <div style={{maxWidth:340,margin:"0 auto"}}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
-                <button onClick={()=>setCalDate(d=>new Date(d.getFullYear(),d.getMonth()-1,1))} style={{background:"none",border:"none",cursor:"pointer",fontSize:16,color:"#5A5A57",padding:"2px 6px",borderRadius:5}}>‹</button>
-                <span style={{fontSize:14,fontWeight:600,color:"#1A1A18"}}>{y}年{m+1}月</span>
-                <button onClick={()=>setCalDate(d=>new Date(d.getFullYear(),d.getMonth()+1,1))} style={{background:"none",border:"none",cursor:"pointer",fontSize:16,color:"#5A5A57",padding:"2px 6px",borderRadius:5}}>›</button>
-              </div>
-              <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2,marginBottom:2}}>
-                {DOW.map(d=><div key={d} style={{textAlign:"center",fontSize:11,fontWeight:500,color:"#9A9994",padding:"1px 0"}}>{d}</div>)}
-              </div>
-              <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2}}>
-                {calDays(y,m).map((day,i)=>{
-                  if(!day) return <div key={i}/>;
-                  const dStr=`${y}-${String(m+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-                  const dt=tasksOnDay(y,m,day);
-                  const isToday=dStr===TODAY;
-                  const hasOD=dStr<TODAY&&dt.some(t=>t.status!=="done");
-                  return(
-                    <div key={day} style={{borderRadius:5,padding:"3px 2px",minHeight:34,textAlign:"center",
-                      background:isToday?"#EFF6FF":"transparent",
-                      border:isToday?"1px solid #BFDBFE":hasOD?"1px solid #FECACA":"1px solid transparent"}}>
-                      <div style={{fontSize:12,fontWeight:isToday?600:400,
-                        color:hasOD?"#DC2626":isToday?"#2563EB":"#1A1A18",marginBottom:2}}>{day}</div>
-                      <div style={{display:"flex",justifyContent:"center",gap:1,flexWrap:"wrap"}}>
-                        {dt.slice(0,3).map((t,j)=>(
-                          <span key={j} title={t.title} style={{width:4,height:4,borderRadius:99,display:"inline-block",
-                            background:t.status==="done"?"rgba(0,0,0,0.15)":PRIC[t.pri]||"#888"}}/>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+
 
       {/* ══ KANBAN BOARD ══ */}
       <div className="kb-scroll" onTouchStart={onTS} onTouchEnd={onTE} style={{flex:1,overflowX:"auto",overflowY:"hidden",padding:"14px 16px"}}>
